@@ -37,6 +37,28 @@ impl Elapsed {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SolveStrategy {
+    #[default]
+    Hybrid,
+    Rigid,
+    SoftToRigid,
+}
+
+impl SolveStrategy {
+    pub fn parse_str(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().replace('_', "-").as_str() {
+            "hybrid" => Ok(Self::Hybrid),
+            "rigid" => Ok(Self::Rigid),
+            "soft-to-rigid" | "softtorigid" | "continuation" => Ok(Self::SoftToRigid),
+            other => Err(format!(
+                "Invalid strategy '{}'. Expected 'hybrid', 'rigid', or 'soft-to-rigid'.",
+                other
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SolveConfig {
     pub inner_polygons: usize,
@@ -49,6 +71,7 @@ pub struct SolveConfig {
     pub initial_positions: Option<Vec<f64>>,
     pub target_s: Option<f64>,
     pub seed_offset: Option<u64>,
+    pub strategy: SolveStrategy,
 }
 
 impl Default for SolveConfig {
@@ -64,6 +87,7 @@ impl Default for SolveConfig {
             initial_positions: None,
             target_s: None,
             seed_offset: None,
+            strategy: SolveStrategy::Hybrid,
         }
     }
 }
@@ -175,11 +199,17 @@ pub fn solve(config: &SolveConfig) -> SolveResult {
                 is_inner_l,
                 is_container_l,
                 container_mode,
+                config.strategy,
             ),
-            |(stop, start, upv, upvectors, ucv, uap, best_s, best_x, N_f64, initial_positions, target_s, is_inner_circle, is_container_circle, is_inner_l, is_container_l, container_mode), seed| {
+            |(stop, start, upv, upvectors, ucv, uap, best_s, best_x, N_f64, initial_positions, target_s, is_inner_circle, is_container_circle, is_inner_l, is_container_l, container_mode, strategy), seed| {
                 let mixed_seed = splitmix64(base_seed.wrapping_add(seed as u64));
                 let mut rng = ChaCha8Rng::seed_from_u64(mixed_seed);
-                let (s, x) = run_attempt_with_mode(
+                let use_soft_to_rigid = match *strategy {
+                    SolveStrategy::Rigid => false,
+                    SolveStrategy::SoftToRigid => true,
+                    SolveStrategy::Hybrid => seed % 4 == 3,
+                };
+                let (s, x) = run_attempt_with_strategy(
                     &mut rng,
                     *N_f64,
                     nsi,
@@ -200,6 +230,7 @@ pub fn solve(config: &SolveConfig) -> SolveResult {
                     *is_inner_l,
                     *is_container_l,
                     *container_mode,
+                    use_soft_to_rigid,
                 );
                 if s.is_finite() && x.is_some() {
                     loop {
@@ -554,7 +585,95 @@ pub fn run_attempt<R: Rng>(
     )
 }
 
+pub fn inscribed_radius(verts: &[(f64, f64)], vectors: &[(f64, f64)]) -> f64 {
+    let mut min_apothem = f64::INFINITY;
+    for (v, n) in verts.iter().zip(vectors.iter()) {
+        let d = (v.0 * n.0 + v.1 * n.1).abs();
+        if d.is_finite() && d > 1e-9 && d < min_apothem {
+            min_apothem = d;
+        }
+    }
+    if min_apothem.is_finite() { min_apothem.max(0.05) } else { 0.5 }
+}
+
+pub fn interpolate_soft_to_rigid_shape(
+    unit_verts: &[(f64, f64)],
+    r_in: f64,
+    t: f64,
+) -> (Vec<(f64, f64)>, Vec<(f64, f64)>) {
+    let t_clamped = t.clamp(0.0, 1.0);
+    let mut verts = Vec::with_capacity(unit_verts.len());
+    for &(vx, vy) in unit_verts {
+        let r_v = (vx * vx + vy * vy).sqrt();
+        if r_v > 1e-12 {
+            let r_interp = r_in * (1.0 - t_clamped) + r_v * t_clamped;
+            let scale = r_interp / r_v;
+            verts.push((vx * scale, vy * scale));
+        } else {
+            verts.push((vx, vy));
+        }
+    }
+    let n = verts.len();
+    let mut vecs = Vec::with_capacity(n);
+    for i in 0..n {
+        let (x1, y1) = verts[i];
+        let (x2, y2) = verts[(i + 1) % n];
+        let dx = x2 - x1;
+        let dy = y2 - y1;
+        let len = (dx * dx + dy * dy).sqrt().max(1e-12);
+        vecs.push((dy / len, -dx / len));
+    }
+    (verts, vecs)
+}
+
 pub fn run_attempt_with_mode<R: Rng>(
+    rng: &mut R,
+    N_f64: f64,
+    nsi: usize,
+    nsc: usize,
+    unit_polygon_vertices: &[(f64, f64)],
+    unit_polygon_vectors: &[(f64, f64)],
+    unit_container_vectors: &[(f64, f64)],
+    unit_container_apothem: &[f64],
+    penalty_tolerance: f64,
+    final_step_size: f64,
+    start: &Instant,
+    stop_flag: &AtomicBool,
+    time_limit: Option<f64>,
+    initial_positions: Option<&Vec<f64>>,
+    target_s: Option<f64>,
+    is_inner_circle: bool,
+    is_container_circle: bool,
+    is_inner_l: bool,
+    is_container_l: bool,
+    container_mode: u8,
+) -> (f64, Option<Vec<f64>>) {
+    run_attempt_with_strategy(
+        rng,
+        N_f64,
+        nsi,
+        nsc,
+        unit_polygon_vertices,
+        unit_polygon_vectors,
+        unit_container_vectors,
+        unit_container_apothem,
+        penalty_tolerance,
+        final_step_size,
+        start,
+        stop_flag,
+        time_limit,
+        initial_positions,
+        target_s,
+        is_inner_circle,
+        is_container_circle,
+        is_inner_l,
+        is_container_l,
+        container_mode,
+        false,
+    )
+}
+
+pub fn run_attempt_with_strategy<R: Rng>(
     rng: &mut R,
     N_f64: f64,
     nsi: usize,
@@ -575,6 +694,7 @@ pub fn run_attempt_with_mode<R: Rng>(
     is_inner_l: bool,
     is_container_l: bool,
     container_mode: u8,
+    use_soft_to_rigid: bool,
 ) -> (f64, Option<Vec<f64>>) {
     if stop_flag.load(Ordering::Relaxed) {
         return (f64::INFINITY, None);
@@ -681,6 +801,112 @@ pub fn run_attempt_with_mode<R: Rng>(
     let mut last_valid_x: Option<Vec<f64>> = None;
     let mut last_valid_s = f64::INFINITY;
     let mut current_s = dynamic_s;
+
+    if use_soft_to_rigid && !is_inner_circle && !is_inner_l && initial_positions.is_none() && nsi >= 3 {
+        let r_in = inscribed_radius(unit_polygon_vertices, unit_polygon_vectors);
+        // Stage 0 (t=0.0): True inscribed-disk relaxation (rotationally symmetric, zero corner locking)
+        if !stop_flag.load(Ordering::Relaxed)
+            && start.elapsed().as_secs_f64() <= time_limit.unwrap_or(280.0)
+        {
+            let inv_r = 1.0 / r_in;
+            let mut x_disk: Vec<f64> = x0
+                .iter()
+                .enumerate()
+                .map(|(idx, &v)| if idx % 3 != 2 { v * inv_r } else { v })
+                .collect();
+            let mut s_disk = current_s * inv_r;
+            for _ in 0..4 {
+                let min_disk = minimize_gradient(
+                    &x_disk,
+                    s_disk,
+                    N,
+                    nsi,
+                    nsc,
+                    unit_polygon_vertices,
+                    unit_polygon_vectors,
+                    unit_container_vectors,
+                    unit_container_apothem,
+                    true,
+                    is_container_circle,
+                    is_inner_l,
+                    is_container_l,
+                    container_mode,
+                    &mut polygon_array,
+                    &mut vector_array,
+                    &mut grad_buffer,
+                    &mut bbox_array,
+                    &mut sort_indices,
+                );
+                if min_disk.max_violation <= 1e-12 {
+                    x_disk = min_disk
+                        .x
+                        .iter()
+                        .enumerate()
+                        .map(|(idx, &v)| if idx % 3 != 2 { v * 0.90 } else { v })
+                        .collect();
+                    s_disk *= 0.90;
+                } else {
+                    x_disk = min_disk.x;
+                    break;
+                }
+            }
+            x0 = x_disk
+                .iter()
+                .enumerate()
+                .map(|(idx, &v)| if idx % 3 != 2 { v * r_in } else { 2.0 * PI * rng.gen::<f64>() })
+                .collect();
+            current_s = (s_disk * r_in).max(lowest_s);
+        }
+
+        // Stages 1..3 (t = 0.33, 0.66): Progressive polygon hardening from inscribed disk to rigid shape
+        for &stage_t in &[0.33f64, 0.66] {
+            if stop_flag.load(Ordering::Relaxed)
+                || start.elapsed().as_secs_f64() > time_limit.unwrap_or(280.0)
+            {
+                break;
+            }
+            // Gently expand container for the next hardening step so corners can rotate into gaps
+            let step_expand = 1.12;
+            x0 = x0
+                .iter()
+                .enumerate()
+                .map(|(idx, &v)| if idx % 3 != 2 { v * step_expand } else { v })
+                .collect();
+            current_s *= step_expand;
+
+            let (soft_verts, soft_vecs) = interpolate_soft_to_rigid_shape(unit_polygon_vertices, r_in, stage_t);
+            let min_soft = minimize_gradient(
+                &x0,
+                current_s,
+                N,
+                nsi,
+                nsc,
+                &soft_verts,
+                &soft_vecs,
+                unit_container_vectors,
+                unit_container_apothem,
+                is_inner_circle,
+                is_container_circle,
+                is_inner_l,
+                is_container_l,
+                container_mode,
+                &mut polygon_array,
+                &mut vector_array,
+                &mut grad_buffer,
+                &mut bbox_array,
+                &mut sort_indices,
+            );
+            x0 = min_soft.x;
+        }
+        // Final cushion before locking t=1.0 exact rigid polygon geometry
+        let cushion = 1.12;
+        x0 = x0
+            .iter()
+            .enumerate()
+            .map(|(idx, &v)| if idx % 3 != 2 { v * cushion } else { v })
+            .collect();
+        current_s *= cushion;
+    }
 
     loop {
         if stop_flag.load(Ordering::Relaxed)
@@ -2115,6 +2341,7 @@ mod tests {
             initial_positions: None,
             target_s: None,
             seed_offset: None,
+            ..SolveConfig::default()
         };
         assert!(!solve(&invalid_cfg).success);
 
@@ -2130,6 +2357,7 @@ mod tests {
             initial_positions: None,
             target_s: None,
             seed_offset: None,
+            ..SolveConfig::default()
         };
         let res_semi = solve(&semi_cfg);
         assert!(res_semi.success);
@@ -2147,6 +2375,7 @@ mod tests {
             initial_positions: None,
             target_s: None,
             seed_offset: None,
+            ..SolveConfig::default()
         };
         let res_quad = solve(&quad_cfg);
         assert!(res_quad.success);
@@ -2166,6 +2395,7 @@ mod tests {
             initial_positions: None,
             target_s: None,
             seed_offset: Some(12345),
+            ..SolveConfig::default()
         };
         let det1 = solve(&cfg);
         let det2 = solve(&cfg);
@@ -2177,6 +2407,44 @@ mod tests {
         let rand2 = solve(&cfg);
         assert!(rand1.success && rand2.success);
         assert_ne!(rand1.values, rand2.values, "None seed_offset must sample distinct search trajectories");
+    }
+
+    #[test]
+    fn test_soft_to_rigid_interpolation_and_solve() {
+        let (_, verts, vecs, _) = get_shape_geometry("4");
+        let r_in = inscribed_radius(&verts, &vecs);
+        assert!((r_in - std::f64::consts::FRAC_1_SQRT_2).abs() < 1e-9);
+
+        let (v0, _) = interpolate_soft_to_rigid_shape(&verts, r_in, 0.0);
+        for &(x, y) in &v0 {
+            assert!(((x * x + y * y).sqrt() - r_in).abs() < 1e-9);
+        }
+        let (v1, n1) = interpolate_soft_to_rigid_shape(&verts, r_in, 1.0);
+        for (a, b) in v1.iter().zip(verts.iter()) {
+            assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+        }
+        for (a, b) in n1.iter().zip(vecs.iter()) {
+            assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9);
+        }
+
+        // Solve 5 squares in a square using SoftToRigid continuation strategy
+        let cfg = SolveConfig {
+            inner_polygons: 5,
+            inner_shape: "4".to_string(),
+            container_shape: "4".to_string(),
+            attempts: 32,
+            tolerance: 1e-15,
+            finalstep: 0.0005,
+            time_limit: Some(10.0),
+            initial_positions: None,
+            target_s: None,
+            seed_offset: Some(42),
+            strategy: SolveStrategy::SoftToRigid,
+        };
+        let res = solve(&cfg);
+        assert!(res.success, "Soft-to-rigid should solve 5_4_in_4");
+        assert_eq!(res.values.len(), 15);
+        assert!(res.final_metric < 3.05, "Expected compact 5_4_in_4 packing, got s={}", res.final_metric);
     }
 
     #[test]

@@ -51,6 +51,7 @@ mod python_bindings {
             initial_positions,
             target_s,
             seed_offset: None,
+            ..SolveConfig::default()
         };
 
         let result = py.allow_threads(|| solve(&config));

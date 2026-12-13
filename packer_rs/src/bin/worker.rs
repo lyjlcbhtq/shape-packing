@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use packer_rs::solver::{self, SolveConfig};
-use packer_rs::worker::{autostart, config, CoordinatorClient, WorkAssignment};
+use packer_rs::solver::{self, SolveConfig, SolveStrategy};
+use packer_rs::worker::{autostart, config, updater, CoordinatorClient, WorkAssignment};
 
 static RUNNING: AtomicBool = AtomicBool::new(true);
 static CONSOLE_BROKEN: AtomicBool = AtomicBool::new(false);
@@ -107,6 +107,54 @@ pub fn wait_while_on_battery(pause_on_battery: bool, running: &AtomicBool) {
     }
 }
 
+pub fn maybe_check_for_updates(auto_update: bool) -> bool {
+    let agent = updater::default_update_agent();
+    match updater::check_latest_release_with_url(
+        &agent,
+        updater::DEFAULT_RELEASES_API_URL,
+        updater::CURRENT_RELEASE_VERSION,
+    ) {
+        Ok(Some(rel)) => {
+            if auto_update {
+                log_worker_line(
+                    false,
+                    &format!(
+                        "[UPDATE] Downloading {} ({}) with SHA-256 verification...",
+                        rel.tag_name, rel.asset_name
+                    ),
+                );
+                match updater::perform_auto_update(&agent, &rel) {
+                    Ok(true) => {
+                        log_worker_line(
+                            false,
+                            &format!("[UPDATE] Restarted into {}. Exiting old process.", rel.tag_name),
+                        );
+                        return true;
+                    }
+                    Ok(false) => {}
+                    Err(e) => {
+                        log_worker_line(true, &format!("[UPDATE WARNING] Auto-update skipped: {}", e));
+                    }
+                }
+            } else {
+                log_worker_line(
+                    false,
+                    &format!(
+                        "[UPDATE] New release {} available (current {}). Download at {} or pass --auto-update.",
+                        rel.tag_name,
+                        updater::CURRENT_RELEASE_VERSION,
+                        rel.html_url
+                    ),
+                );
+            }
+        }
+        Ok(None) | Err(_) => {
+            // Stay silent offline or when up to date
+        }
+    }
+    false
+}
+
 pub fn is_auth_error(err: &str) -> bool {
     err.contains("HTTP 401") || err.contains("HTTP 403")
 }
@@ -162,6 +210,14 @@ pub struct Cli {
     /// Pause leasing new work while running on laptop battery power
     #[arg(long = "pause-on-battery")]
     pub pause_on_battery: bool,
+
+    /// Solver search strategy ('hybrid', 'rigid', or 'soft-to-rigid')
+    #[arg(long = "strategy", value_parser = SolveStrategy::parse_str)]
+    pub strategy: Option<SolveStrategy>,
+
+    /// Opt-in: download SHA-256 verified release updates and restart automatically (OFF by default)
+    #[arg(long = "auto-update")]
+    pub auto_update: bool,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -394,6 +450,7 @@ pub fn assignment_to_solve_config(assignment: &WorkAssignment) -> SolveConfig {
         initial_positions: assignment.initial_positions.clone(),
         target_s: target_circumradius,
         seed_offset: None,
+        ..SolveConfig::default()
     }
 }
 
@@ -464,6 +521,35 @@ pub fn run_worker_cycle_with_options(
     tier: Option<&str>,
     family: Option<&str>,
 ) -> Result<bool, String> {
+    run_worker_cycle_with_strategy(
+        client,
+        worker_id,
+        cores,
+        running,
+        backoff,
+        idle_duration,
+        heartbeat_interval,
+        pool,
+        tier,
+        family,
+        SolveStrategy::default(),
+    )
+}
+
+/// Unified lease-solve-submit cycle with explicit solver strategy selection.
+pub fn run_worker_cycle_with_strategy(
+    client: &CoordinatorClient,
+    worker_id: &str,
+    cores: usize,
+    running: &AtomicBool,
+    backoff: &mut Duration,
+    idle_duration: Duration,
+    heartbeat_interval: Duration,
+    pool: Option<&rayon::ThreadPool>,
+    tier: Option<&str>,
+    family: Option<&str>,
+    strategy: SolveStrategy,
+) -> Result<bool, String> {
     if !running.load(Ordering::SeqCst) {
         return Ok(false);
     }
@@ -485,7 +571,8 @@ pub fn run_worker_cycle_with_options(
                 heartbeat_interval,
             );
 
-            let solve_config = assignment_to_solve_config(&assignment);
+            let mut solve_config = assignment_to_solve_config(&assignment);
+            solve_config.strategy = strategy;
             let result = solve_with_optional_pool(&solve_config, pool);
 
             hb_stop.store(true, Ordering::SeqCst);
@@ -682,6 +769,11 @@ fn main() {
         eprintln!("[WARNING] Failed to set Ctrl-C handler: {}", e);
     }
 
+    // 2b. Non-intrusive startup release check (auto-update only if explicitly enabled)
+    if maybe_check_for_updates(cli.auto_update) {
+        return;
+    }
+
     // 3. Resolve configuration
     let mut config = match config::resolve_interactive_custom(
         cli.server,
@@ -826,17 +918,28 @@ fn main() {
         let uname_cfg = config.username.clone();
         let run_once = cli.once;
         let pause_battery = cli.pause_on_battery;
+        let auto_update = cli.auto_update;
+        let strategy = cli.strategy.unwrap_or_default();
         let deadline = cli.max_minutes.map(|m| Instant::now() + Duration::from_secs(m.saturating_mul(60)));
         let handles: Vec<_> = thread_clients
             .into_iter()
-            .map(|(tid, t_client)| {
+            .enumerate()
+            .map(|(idx, (tid, t_client))| {
                 let t_tier = tier_cfg.clone();
                 let t_family = family_cfg.clone();
                 let t_user = uname_cfg.clone();
                 std::thread::spawn(move || {
                     let local_pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
                     let mut t_backoff = Duration::from_secs(2);
+                    let mut last_update_check = Instant::now();
                     while RUNNING.load(Ordering::SeqCst) {
+                        if idx == 0 && last_update_check.elapsed() >= Duration::from_secs(24 * 60 * 60) {
+                            last_update_check = Instant::now();
+                            if maybe_check_for_updates(auto_update) {
+                                RUNNING.store(false, Ordering::SeqCst);
+                                break;
+                            }
+                        }
                         if let Some(dl) = deadline {
                             if Instant::now() >= dl {
                                 break;
@@ -846,7 +949,7 @@ fn main() {
                         if !RUNNING.load(Ordering::SeqCst) {
                             break;
                         }
-                        if let Err(err) = run_worker_cycle_with_options(
+                        if let Err(err) = run_worker_cycle_with_strategy(
                             &t_client,
                             &tid,
                             1,
@@ -857,6 +960,7 @@ fn main() {
                             local_pool.as_ref(),
                             t_tier.as_deref(),
                             t_family.as_deref(),
+                            strategy,
                         ) {
                             if is_auth_error(&err) {
                                 log_worker_line(true, &format!("[AUTH RECOVERY] Re-registering thread worker {} after HTTP 401/403...", tid));
@@ -885,7 +989,16 @@ fn main() {
 
         let mut backoff = Duration::from_secs(2);
         let deadline = cli.max_minutes.map(|m| Instant::now() + Duration::from_secs(m.saturating_mul(60)));
+        let mut last_update_check = Instant::now();
+        let auto_update = cli.auto_update;
         while RUNNING.load(Ordering::SeqCst) {
+            if last_update_check.elapsed() >= Duration::from_secs(24 * 60 * 60) {
+                last_update_check = Instant::now();
+                if maybe_check_for_updates(auto_update) {
+                    let _ = client.deregister(&worker_id);
+                    return;
+                }
+            }
             if let Some(dl) = deadline {
                 if Instant::now() >= dl {
                     log_worker_line(false, "[STOP] Reached --max-minutes limit. Shutting down cleanly...");
@@ -896,7 +1009,7 @@ fn main() {
             if !RUNNING.load(Ordering::SeqCst) {
                 break;
             }
-            if let Err(err) = run_worker_cycle_with_options(
+            if let Err(err) = run_worker_cycle_with_strategy(
                 &client,
                 &worker_id,
                 config.cores,
@@ -907,6 +1020,7 @@ fn main() {
                 None,
                 config.tier.as_deref(),
                 config.family.as_deref(),
+                cli.strategy.unwrap_or_default(),
             ) {
                 if is_auth_error(&err) {
                     log_worker_line(true, "[AUTH RECOVERY] Attempting re-registration after HTTP 401/403...");
@@ -953,16 +1067,25 @@ mod tests {
 
     #[test]
     fn test_cli_parse_dry_run_and_battery_flags() {
+        let default_cli = Cli::parse_from(["shape-packing-worker"]);
+        assert!(!default_cli.auto_update, "--auto-update must default to OFF");
+        assert!(default_cli.strategy.is_none());
+
         let cli = Cli::parse_from([
             "shape-packing-worker",
             "--once",
             "--max-minutes",
             "15",
             "--pause-on-battery",
+            "--strategy",
+            "soft-to-rigid",
+            "--auto-update",
         ]);
         assert!(cli.once);
         assert_eq!(cli.max_minutes, Some(15));
         assert!(cli.pause_on_battery);
+        assert_eq!(cli.strategy, Some(SolveStrategy::SoftToRigid));
+        assert!(cli.auto_update);
     }
 
     #[test]

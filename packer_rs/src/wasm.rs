@@ -38,6 +38,7 @@ pub fn solve_attempt_wasm(
         initial_positions: None,
         target_s: target_circumradius,
         seed_offset: None,
+        ..SolveConfig::default()
     };
 
     let result = solve(&config);

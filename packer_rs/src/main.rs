@@ -3,7 +3,7 @@
 use clap::Parser;
 use std::fs;
 use std::io::Write;
-use packer_rs::solver::{solve, SolveConfig};
+use packer_rs::solver::{solve, SolveConfig, SolveStrategy};
 
 #[derive(Parser, Debug)]
 #[command(name = "packer_rs", about = "Fast polygon packing solver")]
@@ -32,6 +32,9 @@ struct Args {
 
     #[arg(long)]
     target_s: Option<f64>,
+
+    #[arg(long, default_value = "hybrid", value_parser = SolveStrategy::parse_str)]
+    strategy: SolveStrategy,
 }
 
 fn main() {
@@ -56,6 +59,7 @@ fn main() {
         initial_positions,
         target_s: args.target_s,
         seed_offset: None,
+        strategy: args.strategy,
     };
 
     let result = solve(&config);
