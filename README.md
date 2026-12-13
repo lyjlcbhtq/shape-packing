@@ -1,5 +1,7 @@
 # Shape Packing
 
+[![Open Challenge List](https://openchallengelist.com/badge/c/targed-shape-packing-9540c1baf8daa134.svg)](https://openchallengelist.com/c/targed-shape-packing-9540c1baf8daa134)
+
 A distributed 2D geometric packing solver, verification pipeline, and benchmark tracker.
 
 - **Web Dashboard and Browser Worker:** [https://targed.github.io/shape-packing/](https://targed.github.io/shape-packing/)
