@@ -858,15 +858,22 @@ pub fn run_attempt_with_strategy<R: Rng>(
             current_s = (s_disk * r_in).max(lowest_s);
         }
 
-        // Stages 1..3 (t = 0.33, 0.66): Progressive polygon hardening from inscribed disk to rigid shape
+        let r_max = unit_polygon_vertices
+            .iter()
+            .map(|&(vx, vy)| (vx * vx + vy * vy).sqrt())
+            .fold(r_in, f64::max);
+        let mut prev_t = 0.0f64;
+
+        // Stages 1..2 (t = 0.33, 0.66): Progressive polygon hardening scaled by exact radius ratio
         for &stage_t in &[0.33f64, 0.66] {
             if stop_flag.load(Ordering::Relaxed)
                 || start.elapsed().as_secs_f64() > time_limit.unwrap_or(280.0)
             {
                 break;
             }
-            // Gently expand container for the next hardening step so corners can rotate into gaps
-            let step_expand = 1.12;
+            let r_prev = r_in * (1.0 - prev_t) + r_max * prev_t;
+            let r_next = r_in * (1.0 - stage_t) + r_max * stage_t;
+            let step_expand = ((r_next / r_prev.max(1e-9)) * 1.02).max(1.02);
             x0 = x0
                 .iter()
                 .enumerate()
@@ -897,9 +904,11 @@ pub fn run_attempt_with_strategy<R: Rng>(
                 &mut sort_indices,
             );
             x0 = min_soft.x;
+            prev_t = stage_t;
         }
-        // Final cushion before locking t=1.0 exact rigid polygon geometry
-        let cushion = 1.12;
+        // Final exact radius ratio cushion before locking t=1.0 rigid polygon geometry
+        let r_prev = r_in * (1.0 - prev_t) + r_max * prev_t;
+        let cushion = ((r_max / r_prev.max(1e-9)) * 1.03).max(1.03);
         x0 = x0
             .iter()
             .enumerate()

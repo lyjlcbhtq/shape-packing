@@ -52,10 +52,10 @@ pub fn build_windows_reg_query_args() -> Vec<String> {
 }
 
 pub fn parse_reg_query_output(output: &str) -> Option<String> {
-    let needle = APP_NAME.to_lowercase();
+    let needle = APP_NAME.to_ascii_lowercase();
     for line in output.lines() {
         let trimmed = line.trim();
-        if let Some(idx) = trimmed.to_lowercase().find(&needle) {
+        if let Some(idx) = trimmed.to_ascii_lowercase().find(&needle) {
             let after_name = &trimmed[idx + APP_NAME.len()..];
             let (type_len, pos) = if let Some(p) = after_name.find("REG_SZ") {
                 ("REG_SZ".len(), p)
@@ -98,54 +98,94 @@ pub fn windows_status_from_output(
     }
 }
 
+pub fn windows_status_from_exit(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+) -> Result<AutostartStatus, String> {
+    match exit_code {
+        Some(0) => {
+            let clean = stdout.trim().trim_matches('"');
+            let target_path = if clean.is_empty() {
+                None
+            } else {
+                Some(clean.to_string())
+            };
+            Ok(AutostartStatus {
+                enabled: target_path.is_some(),
+                target_path,
+            })
+        }
+        Some(2) => Ok(AutostartStatus {
+            enabled: false,
+            target_path: None,
+        }),
+        _ => Err(format!("registry query failed: {}", stderr.trim())),
+    }
+}
+
 #[cfg(target_os = "windows")]
 fn windows_enable(exe_path: &Path) -> Result<(), String> {
     let path_str = exe_path
         .to_str()
         .ok_or_else(|| "Invalid UTF-8 in executable path".to_string())?;
-    let args = build_windows_reg_add_args(path_str);
-    let output = std::process::Command::new("reg")
-        .args(&args)
+    let clean = path_str.trim().trim_matches('"');
+    let quoted = format!("\"{}\"", clean);
+    let script = format!(
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run'); \
+         if ($null -eq $k) {{ exit 1 }}; \
+         $k.SetValue('{APP_NAME}', $env:SP_AUTOSTART_VAL); \
+         $k.Close()"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .env("SP_AUTOSTART_VAL", quoted)
         .output()
-        .map_err(|e| format!("Failed to execute reg.exe: {e}"))?;
+        .map_err(|e| format!("Failed to execute powershell: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("reg add failed: {}", stderr.trim()));
+        return Err(format!("registry enable failed: {}", stderr.trim()));
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn windows_disable() -> Result<(), String> {
-    let args = build_windows_reg_delete_args();
-    let output = std::process::Command::new("reg")
-        .args(&args)
+    let script = format!(
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $true); \
+         if ($null -ne $k) {{ $k.DeleteValue('{APP_NAME}', $false); $k.Close() }}"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
-        .map_err(|e| format!("Failed to execute reg.exe: {e}"))?;
+        .map_err(|e| format!("Failed to execute powershell: {e}"))?;
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let combined = format!("{}\n{}", stdout, stderr).to_lowercase();
-        if !combined.contains("unable to find") && !combined.contains("not find") {
-            return Err(format!("reg delete failed: {}", stderr.trim()));
-        }
+        return Err(format!("registry disable failed: {}", stderr.trim()));
     }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn windows_status() -> Result<AutostartStatus, String> {
-    let args = build_windows_reg_query_args();
-    let output = std::process::Command::new("reg")
-        .args(&args)
+    let script = format!(
+        "$k = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\\Microsoft\\Windows\\CurrentVersion\\Run', $false); \
+         if ($null -eq $k) {{ exit 2 }}; \
+         $v = $k.GetValue('{APP_NAME}', $null); \
+         $k.Close(); \
+         if ($null -eq $v) {{ exit 2 }}; \
+         Write-Output $v"
+    );
+    let output = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
-        .map_err(|e| format!("Failed to execute reg.exe: {e}"))?;
+        .map_err(|e| format!("Failed to execute powershell: {e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    windows_status_from_output(output.status.success(), &stdout, &stderr)
+    windows_status_from_exit(output.status.code(), &stdout, &stderr)
 }
 
 // ---------------------------------------------------------------------------
@@ -195,12 +235,18 @@ pub fn parse_desktop_entry(content: &str) -> (bool, Option<String>) {
     }
 }
 
-pub fn linux_autostart_dir() -> PathBuf {
-    if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-        PathBuf::from(xdg).join("autostart")
+pub fn linux_autostart_dir_from_xdg(xdg: Option<&std::ffi::OsStr>, home: &Path) -> PathBuf {
+    if let Some(dir) = xdg.filter(|v| !v.is_empty() && Path::new(v).is_absolute()) {
+        PathBuf::from(dir).join("autostart")
     } else {
-        super::config::home_dir().join(".config").join("autostart")
+        home.join(".config").join("autostart")
     }
+}
+
+pub fn linux_autostart_dir() -> PathBuf {
+    let xdg = std::env::var_os("XDG_CONFIG_HOME");
+    let home = super::config::home_dir();
+    linux_autostart_dir_from_xdg(xdg.as_deref(), &home)
 }
 
 pub fn linux_desktop_file_path() -> PathBuf {
@@ -259,11 +305,33 @@ fn xml_escape(s: &str) -> String {
 }
 
 fn xml_unescape(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after = &rest[amp_idx..];
+        if let Some(trimmed) = after.strip_prefix("&amp;") {
+            out.push('&');
+            rest = trimmed;
+        } else if let Some(trimmed) = after.strip_prefix("&lt;") {
+            out.push('<');
+            rest = trimmed;
+        } else if let Some(trimmed) = after.strip_prefix("&gt;") {
+            out.push('>');
+            rest = trimmed;
+        } else if let Some(trimmed) = after.strip_prefix("&quot;") {
+            out.push('"');
+            rest = trimmed;
+        } else if let Some(trimmed) = after.strip_prefix("&apos;") {
+            out.push('\'');
+            rest = trimmed;
+        } else {
+            out.push('&');
+            rest = &after[1..];
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 pub fn generate_launchd_plist(exe_path: &str) -> String {
@@ -655,5 +723,47 @@ mod tests {
         macos_disable_in(&temp_dir).unwrap();
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn test_windows_status_from_exit_locale_independent() {
+        let ok = windows_status_from_exit(Some(0), "\"C:\\Tools\\worker.exe\"\r\n", "").unwrap();
+        assert!(ok.enabled);
+        assert_eq!(ok.target_path.as_deref(), Some("C:\\Tools\\worker.exe"));
+
+        // Exit code 2 means absent regardless of localized stderr text
+        let absent = windows_status_from_exit(Some(2), "", "Fehler: Nicht gefunden").unwrap();
+        assert!(!absent.enabled);
+        assert_eq!(absent.target_path, None);
+
+        let err = windows_status_from_exit(Some(5), "", "Access denied");
+        assert!(err.is_err());
+    }
+
+    #[test]
+    fn test_linux_autostart_dir_ignores_empty_and_relative_xdg() {
+        let home = Path::new("/home/tester");
+        assert_eq!(
+            linux_autostart_dir_from_xdg(Some(std::ffi::OsStr::new("")), home),
+            PathBuf::from("/home/tester/.config/autostart")
+        );
+        assert_eq!(
+            linux_autostart_dir_from_xdg(Some(std::ffi::OsStr::new("relative/cfg")), home),
+            PathBuf::from("/home/tester/.config/autostart")
+        );
+        assert_eq!(
+            linux_autostart_dir_from_xdg(Some(std::ffi::OsStr::new("/xdg/cfg")), home),
+            PathBuf::from("/xdg/cfg/autostart")
+        );
+    }
+
+    #[test]
+    fn test_xml_unescape_no_double_unescape_and_reg_unicode_safe() {
+        let raw = r"/Users/test/A&lt;B&amp;C&gt;D'E&quot;F";
+        assert_eq!(xml_unescape(&xml_escape(raw)), raw);
+
+        // Leading Turkish capital I with dot ('İ', 2 UTF-8 bytes -> 3 in to_lowercase) must not panic
+        let line = "İ   ShapePackingWorker    REG_SZ    \"C:\\worker.exe\"";
+        assert_eq!(parse_reg_query_output(line), Some("C:\\worker.exe".to_string()));
     }
 }
