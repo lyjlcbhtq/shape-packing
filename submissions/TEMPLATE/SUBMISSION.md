@@ -1,16 +1,24 @@
 ---
+spec: submission.md/v1
+problem: ../../PROBLEM.md
+title: 21_L_in_5 multi-start L-BFGS + SAT improvement
+author: your-github-handle
+date: 2026-12-12
+results:
+  - track: non-convex
+    value: 6.894012345678
+    notes: "21_L_in_5 (previous best 7.18193), exact-rational verified"
+agent:
+  model: null
+  harness: null
+  role: assisted
+code: ./
 problem_id: 21_L_in_5
-track: non-convex
-discoverer: your_handle
+discoverer: your-github-handle
 refiner: null
 solver: custom-lbfgs-sa
-ai_model: null
-ai_harness: null
-metric_s: 6.894012345678
-previous_best_s: 7.18193
 verification_tier: exact-rational
 coordinates_file: solution.json
-submitted_at: 2026-12-12
 ---
 
 # Submission: 21_L_in_5

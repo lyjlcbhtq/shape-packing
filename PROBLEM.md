@@ -1,31 +1,41 @@
 ---
-title: "2D Geometric Shape Packing Benchmark (Erich Friedman Catalog & Frontier)"
-version: 1
-id: targed-shape-packing
+spec: problem.md/v1
+name: 2D Geometric Shape Packing Benchmark
+tagline: Open-source, dual-verified coordinate archive and benchmark across 199 2D shape families (19,755 problems).
+status: active
+domain: formal-methods
+tags: [geometry, packing, optimization, rust, non-convex]
+compute: cpu
+compute_details: Multi-core CPU (Rust solver or browser WASM); external GPU/MINLP/AI solvers welcome.
+deadline: rolling
+prizes: recognition only
 license: GPL-3.0
 repository: https://github.com/targed/shape-packing
 homepage: https://targed.github.io/shape-packing/
+organizer:
+  name: targed (Luke Kaiser)
+  url: https://github.com/targed/shape-packing
 submit:
   path: submissions/
   format: SUBMISSION.md
-  verifier: python scripts/verify_exact.py
+  verification: Every submission must pass `python scripts/verify_exact.py path/to/solution.json` (60-digit Decimal <= 1e-12 + exact Fraction u = tan(theta/2) SAT).
 tracks:
   - id: non-convex
     name: Non-Convex Polyforms (L-Tromino, Tan, Domino)
     metric: container_side_s
-    goal: minimize
+    direction: minimize
   - id: exotic-polygons
     name: Regular 7-, 9-, and 10-Gons
     metric: container_side_s
-    goal: minimize
+    direction: minimize
   - id: circles-and-curved
     name: Circles in Polygons, L-Shapes, Semicircles, and Quadrants
     metric: container_side_s
-    goal: minimize
+    direction: minimize
   - id: frontier-quads
     name: Canonical Frontier Quadrilaterals (Rhombus, Parallelogram, Trapezoid)
     metric: container_side_s
-    goal: minimize
+    direction: minimize
 ---
 
 # 2D Geometric Shape Packing Challenge
