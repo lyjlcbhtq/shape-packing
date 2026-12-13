@@ -1008,3 +1008,21 @@ def test_assign_work_family_filter(conn: sqlite3.Connection):
 
     w_none = assign_work(conn, worker_id="w_fam_missing", family_filter="circle_in_ellipse")
     assert w_none is None
+
+
+def test_assign_work_excludes_trivial_problems(conn: sqlite3.Connection):
+    """Trivial small-N problems must never be leased to workers."""
+    conn.execute(
+        "INSERT INTO problems (id, inner_token, container_token, n, reference_s, status, total_attempts, tier) "
+        "VALUES ('1_4_in_4', '4', '4', 1, 1.0, 'trivial', 0, 'benchmark')"
+    )
+    conn.execute(
+        "INSERT INTO problems (id, inner_token, container_token, n, reference_s, status, total_attempts, tier) "
+        "VALUES ('2_4_in_4', '4', '4', 2, 2.0, 'proved_optimal', 0, 'benchmark')"
+    )
+    conn.commit()
+
+    with patch("random.random", return_value=0.01):
+        assert assign_work(conn, worker_id="w_no_trivial_exp") is None
+    with patch("random.random", return_value=0.5):
+        assert assign_work(conn, worker_id="w_no_trivial_exploit") is None

@@ -21,9 +21,9 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
     <div class="flex items-center gap-2.5 font-mono text-xs">
       <span id="cluster-indicator" class="w-2 h-2 rounded-full bg-slate-500"></span>
       <span id="cluster-status-text" aria-live="polite" class="font-semibold text-slate-300 uppercase tracking-wider">
-        Coordinator: Checking...
+        Snapshot Loaded
       </span>
-      <span id="cluster-last-updated" class="text-slate-400 ml-2">Connecting</span>
+      <span id="cluster-last-updated" class="text-slate-400 ml-2">Syncing live coordinator...</span>
     </div>
     <div class="flex items-center gap-3 text-xs">
       <button

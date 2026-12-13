@@ -460,6 +460,8 @@ def load_priority_queue() -> Dict[str, Dict[str, Any]]:
                 pq_dict[prob] = {
                     "priority_rank": idx + 1,
                     "density": item.get("density"),
+                    "lower_bound_s": item.get("lower_bound_s"),
+                    "gap_ratio": item.get("gap_ratio"),
                     "status": item.get("status"),
                     "best_value": item.get("best_value"),
                 }
@@ -673,6 +675,8 @@ def main():
             "fails": l_stat.get("fails", 0),
             "priority_rank": pq_item.get("priority_rank") if pq_item else None,
             "density": round(pq_item.get("density"), 4) if pq_item and pq_item.get("density") else None,
+            "lower_bound_s": pq_item.get("lower_bound_s") if pq_item else None,
+            "gap_ratio": pq_item.get("gap_ratio") if pq_item else None,
             "source_url": entry.get("source_url"),
             "source_note": entry.get("source_note"),
             "solution": sol_data,
@@ -876,15 +880,27 @@ def main():
 
     priority_targets = [
         p for p in problems_list
-        if p.get("priority_rank") is not None and p.get("comparison_status") not in ("NEW_BEST", "matches_best_known")
+        if p.get("priority_rank") is not None
+        and p.get("comparison_status") not in ("NEW_BEST", "matches_best_known")
+        and p.get("ref_status") not in ("trivial", "proved_optimal")
+        and int(p.get("N") or 0) >= 4
     ]
-    priority_targets.sort(key=lambda p: p["priority_rank"])
+    priority_targets.sort(
+        key=lambda p: (
+            -(p.get("gap_ratio") if p.get("gap_ratio") is not None else (1.0 - (p.get("density") or 1.0))),
+            p["priority_rank"],
+        )
+    )
+    for idx, pt in enumerate(priority_targets, 1):
+        pt["priority_rank"] = idx
     if len(priority_targets) < 25:
         seen_pq = {p["id"] for p in priority_targets}
         extra_candidates = [
             p for p in problems_list
             if p["id"] not in seen_pq
             and p.get("known_value") is not None
+            and p.get("ref_status") not in ("trivial", "proved_optimal")
+            and int(p.get("N") or 0) >= 4
             and p.get("comparison_status") in ("unattempted", "worse_than_best_known")
         ]
         extra_candidates.sort(key=lambda p: (0 if not p.get("attempted") else 1, p.get("attempts", 0), p["N"]))

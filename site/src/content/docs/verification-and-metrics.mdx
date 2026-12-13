@@ -6,16 +6,24 @@ order: 6
 
 # Verification & Metrics
 
-To maintain high scientific integrity, all candidate solution outputs undergo automated verification before recording in `results.tsv` or updating benchmark statuses.
+To maintain high scientific integrity, all candidate solution outputs undergo automated runtime verification before recording in `results.tsv` or updating benchmark statuses, plus standalone dual-engine exact certification.
 
-## Verification Checklist
+## Runtime Verification Checklist (`solution_tools.py`)
 
-1. **Containment Test:** All vertices of each inner shape `P_i` must lie inside the container boundary `S * C` within tolerance `eps = 1e-5`.
-2. **Non-Overlap Test:** Every pair of inner shapes `(P_i, P_j)` must satisfy `OverlapArea(P_i, P_j) <= 1e-5`.
-3. **Scale Computation:** Scale factor `S` must match the values recorded in `solution.json`.
+1. **Containment Test:** All vertices of each inner shape `P_i` must lie inside the container boundary `S * C` within `VERIFY_SAT_TOLERANCE = 1e-7` (curved `CIRCLE`, `SEMICIRCLE`, and `QUADRANT` containers use exact radial/axis bounds; concave `L` containers check outer bounds plus SAT exclusion against the `[1/6*S, 7/6*S]^2` reflex cutout).
+2. **Non-Overlap Test:** Every pair of inner shapes `(P_i, P_j)` must pass Separating Axis Theorem (SAT) non-overlap within `1e-7` (concave `L`-trominoes are explicitly decomposed into 2 interior-disjoint rectangles before pairwise SAT; circles use exact center-distance `>= 2.0 - 1e-7`).
+3. **Scale Computation:** Recomputed Friedman metric `s` must match `final_metric` within `VERIFY_METRIC_TOLERANCE = 1e-6` (including the `2.0 * S` outer-side convention for `4_in_L` and `CIRCLE_in_L`).
+
+## Standalone Dual-Engine Exact Audit (`scripts/verify_exact.py`)
+
+For independent third-party auditing with zero project imports, `scripts/verify_exact.py` runs two separate verification engines:
+
+- **Engine A (`strict-mp60`):** 60-digit arbitrary-precision `decimal.Decimal` arithmetic with exact analytic curves, exact point-to-segment distances, concave `L` convex decomposition, physical area lower-bound validation, and strict `1e-12` clearance.
+- **Engine B (`exact-rational`):** Exact `fractions.Fraction` arithmetic using the half-angle substitution `u = tan(theta / 2)` (`cos = (1 - u^2)/(1 + u^2)`, `sin = 2u/(1 + u^2)`) with zero floating-point rounding.
 
 ## Status Classifications
 
-- **Proved Optimal:** The metric `S` has been mathematically proven as optimal by published literature.
-- **Best Known:** The recorded `S` is the current world-best known bound.
-- **Trivial:** Small instances (e.g. `N=1` or `N=2`) where analytical solutions are immediate.
+- **Proved Optimal:** The metric `s` has a published mathematical proof of global optimality.
+- **Best Known:** The recorded `s` is the current literature reference bound.
+- **Trivial:** Small instances (e.g. `N=1` or symmetric `N=2`) where analytical optimality is immediate.
+- **Computational Verification vs. Proof:** Passing `verify_exact.py` certifies geometric validity and the upper bound `s`, not a formal proof of global optimality unless marked `Proved Optimal`.

@@ -156,6 +156,7 @@ function renderProblemDetail(prob: ProblemDetail): void {
   const stage = document.getElementById('pv-svg-stage');
   const exportSvgBtn = document.getElementById('pv-export-svg') as HTMLButtonElement | null;
   const exportJsonBtn = document.getElementById('pv-export-json') as HTMLButtonElement | null;
+  const copyTableBtn = document.getElementById('pv-copy-table') as HTMLButtonElement | null;
 
   if (Array.isArray(prob.coordinates) && prob.coordinates.length >= prob.n * 2 && typeof prob.best_s === 'number') {
     const solverS = inverseFriedmanMetric(prob.best_s, prob.inner_token, prob.container_token);
@@ -181,12 +182,36 @@ function renderProblemDetail(prob: ProblemDetail): void {
       exportJsonBtn.setAttribute('data-filename', `${prob.id}.json`);
       exportJsonBtn.setAttribute('data-json', JSON.stringify({ problem_id: prob.id, ...solPayload }, null, 2));
     }
+    if (copyTableBtn) {
+      copyTableBtn.disabled = false;
+      const rows = [`# ${prob.id} s=${prob.best_s.toFixed(5)}+ (${prob.best_s.toFixed(12)})`];
+      const step = prob.coordinates.length >= prob.n * 3 ? 3 : 2;
+      for (let i = 0; i < prob.n; i++) {
+        const x = prob.coordinates[i * step] ?? 0;
+        const y = prob.coordinates[i * step + 1] ?? 0;
+        const a = step === 3 ? (prob.coordinates[i * step + 2] ?? 0) : 0;
+        rows.push(`${x.toFixed(12)} ${y.toFixed(12)} ${a.toFixed(12)}`);
+      }
+      const tableText = rows.join('\n');
+      copyTableBtn.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(tableText);
+          copyTableBtn.textContent = 'Copied';
+          window.setTimeout(() => {
+            copyTableBtn.textContent = 'Copy Table';
+          }, 1500);
+        } catch {
+          copyTableBtn.textContent = 'Copy Failed';
+        }
+      };
+    }
     setupPackingExportButtons();
   } else if (stage) {
     setStageMessage('No verified coordinate geometry stored yet for this problem.');
     setText('pv-span', '--');
     if (exportSvgBtn) exportSvgBtn.disabled = true;
     if (exportJsonBtn) exportJsonBtn.disabled = true;
+    if (copyTableBtn) copyTableBtn.disabled = true;
   }
 }
 

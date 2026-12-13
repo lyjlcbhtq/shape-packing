@@ -54,6 +54,59 @@ fn log_worker_line(is_err: bool, msg: &str) {
     }
 }
 
+pub fn is_on_battery() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") {
+            let mut saw_battery = false;
+            let mut ac_online = false;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let kind = std::fs::read_to_string(path.join("type")).unwrap_or_default();
+                let t = kind.trim();
+                if t.eq_ignore_ascii_case("Battery") {
+                    saw_battery = true;
+                } else if t.eq_ignore_ascii_case("Mains") {
+                    if let Ok(online) = std::fs::read_to_string(path.join("online")) {
+                        if online.trim() == "1" {
+                            ac_online = true;
+                        }
+                    }
+                }
+            }
+            return saw_battery && !ac_online;
+        }
+        false
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Ok(out) = std::process::Command::new("pmset").args(["-g", "batt"]).output() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            return s.contains("'Battery Power'");
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        false
+    }
+}
+
+pub fn wait_while_on_battery(pause_on_battery: bool, running: &AtomicBool) {
+    if !pause_on_battery {
+        return;
+    }
+    while running.load(Ordering::SeqCst) && is_on_battery() {
+        log_worker_line(false, "[POWER] On battery power; pausing 30s before next check...");
+        for _ in 0..300 {
+            if !running.load(Ordering::SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
 pub fn is_auth_error(err: &str) -> bool {
     err.contains("HTTP 401") || err.contains("HTTP 403")
 }
@@ -97,6 +150,18 @@ pub struct Cli {
     /// Run non-interactively without prompting (use defaults or environment)
     #[arg(long = "no-interactive")]
     pub no_interactive: bool,
+
+    /// Execute one work cycle and exit cleanly (dry-run / quick verification)
+    #[arg(long = "once")]
+    pub once: bool,
+
+    /// Maximum runtime in minutes before graceful exit
+    #[arg(long = "max-minutes")]
+    pub max_minutes: Option<u64>,
+
+    /// Pause leasing new work while running on laptop battery power
+    #[arg(long = "pause-on-battery")]
+    pub pause_on_battery: bool,
 
     #[command(subcommand)]
     pub command: Option<Commands>,
@@ -759,6 +824,9 @@ fn main() {
         let tier_cfg = config.tier.clone();
         let family_cfg = config.family.clone();
         let uname_cfg = config.username.clone();
+        let run_once = cli.once;
+        let pause_battery = cli.pause_on_battery;
+        let deadline = cli.max_minutes.map(|m| Instant::now() + Duration::from_secs(m.saturating_mul(60)));
         let handles: Vec<_> = thread_clients
             .into_iter()
             .map(|(tid, t_client)| {
@@ -769,6 +837,15 @@ fn main() {
                     let local_pool = rayon::ThreadPoolBuilder::new().num_threads(1).build().ok();
                     let mut t_backoff = Duration::from_secs(2);
                     while RUNNING.load(Ordering::SeqCst) {
+                        if let Some(dl) = deadline {
+                            if Instant::now() >= dl {
+                                break;
+                            }
+                        }
+                        wait_while_on_battery(pause_battery, &RUNNING);
+                        if !RUNNING.load(Ordering::SeqCst) {
+                            break;
+                        }
                         if let Err(err) = run_worker_cycle_with_options(
                             &t_client,
                             &tid,
@@ -785,6 +862,9 @@ fn main() {
                                 log_worker_line(true, &format!("[AUTH RECOVERY] Re-registering thread worker {} after HTTP 401/403...", tid));
                                 let _ = t_client.register(&t_user, Some(&tid), 1);
                             }
+                        }
+                        if run_once {
+                            break;
                         }
                     }
                     let _ = t_client.deregister(&tid);
@@ -804,7 +884,18 @@ fn main() {
         ));
 
         let mut backoff = Duration::from_secs(2);
+        let deadline = cli.max_minutes.map(|m| Instant::now() + Duration::from_secs(m.saturating_mul(60)));
         while RUNNING.load(Ordering::SeqCst) {
+            if let Some(dl) = deadline {
+                if Instant::now() >= dl {
+                    log_worker_line(false, "[STOP] Reached --max-minutes limit. Shutting down cleanly...");
+                    break;
+                }
+            }
+            wait_while_on_battery(cli.pause_on_battery, &RUNNING);
+            if !RUNNING.load(Ordering::SeqCst) {
+                break;
+            }
             if let Err(err) = run_worker_cycle_with_options(
                 &client,
                 &worker_id,
@@ -826,6 +917,10 @@ fn main() {
                         let _ = config::save(cli.config.as_deref(), &config);
                     }
                 }
+            }
+            if cli.once {
+                log_worker_line(false, "[ONCE] Completed single work cycle. Exiting cleanly.");
+                break;
             }
         }
 
@@ -854,6 +949,20 @@ mod tests {
             })
             .build();
         CoordinatorClient::with_agent("http://coordinator.test".to_string(), agent)
+    }
+
+    #[test]
+    fn test_cli_parse_dry_run_and_battery_flags() {
+        let cli = Cli::parse_from([
+            "shape-packing-worker",
+            "--once",
+            "--max-minutes",
+            "15",
+            "--pause-on-battery",
+        ]);
+        assert!(cli.once);
+        assert_eq!(cli.max_minutes, Some(15));
+        assert!(cli.pause_on_battery);
     }
 
     #[test]

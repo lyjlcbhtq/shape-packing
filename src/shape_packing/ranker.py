@@ -38,6 +38,29 @@ def generate_queue(verif_dir=None, out_path=None):
         
     json_files = glob.glob(os.path.join(verif_dir, "*.json"))
     
+    # Build per-family N->best_value lookup for monotonicity lower bound
+    family_best: dict = {}
+    for filepath in json_files:
+        try:
+            with open(filepath, 'r', encoding='utf-8') as f:
+                raw = json.load(f)
+            if not isinstance(raw, list):
+                continue
+            for entry in raw:
+                in_s = entry.get("inner_shape", "")
+                c_s = entry.get("container_shape", "").replace(" (covering)", "")
+                n_val = entry.get("N")
+                bv = entry.get("best_value")
+                st = (entry.get("status") or "").strip().lower()
+                if in_s and c_s and n_val is not None and bv is not None:
+                    try:
+                        key = (normalize_token(in_s), normalize_token(c_s))
+                        family_best.setdefault(key, {})[int(n_val)] = (float(bv), st)
+                    except (ValueError, TypeError):
+                        pass
+        except Exception:
+            pass
+
     for filepath in json_files:
         try:
             with open(filepath, 'r', encoding='utf-8') as f:
@@ -108,9 +131,30 @@ def generate_queue(verif_dir=None, out_path=None):
                         # Lowest density = most wasted space = prioritize first.
                         density = total_inner_area / container_area_val if container_area_val > 0 else 0
                         
+                    # Compute tightest applicable lower bound on best_value:
+                    # 1. Area lower bound: N * A_inner <= A_container(s)
+                    unit_c_area = get_shape_area(container_shape, 1.0)
+                    lb_area = 0.0
+                    if unit_c_area and unit_c_area > 0 and not is_covering:
+                        lb_s = math.sqrt(total_inner_area / unit_c_area)
+                        if normalize_token(container_shape) == "L" and normalize_token(inner_shape) in {"4", "CIRCLE"}:
+                            lb_area = lb_s * 2.0
+                        else:
+                            lb_area = lb_s
+
+                    # 2. Single-piece (N=1) containment lower bound & 3. Monotonicity from proved/trivial N-1
+                    fam_map = family_best.get((normalize_token(inner_shape), normalize_token(container_shape)), {})
+                    lb_single = fam_map.get(1, (0.0, ""))[0] if not is_covering else 0.0
+                    prev_val, prev_st = fam_map.get(int(N) - 1, (0.0, ""))
+                    lb_mono = prev_val if (not is_covering and prev_st in ("trivial", "proved_optimal")) else 0.0
+                    lower_bound_s = max(lb_area, lb_single, lb_mono)
+                    gap_ratio = max(0.0, (best_value - lower_bound_s) / best_value) if best_value > 0 and lower_bound_s > 0 else 0.0
+
                     queue.append({
                         "problem": our_problem,
                         "density": density,
+                        "lower_bound_s": round(lower_bound_s, 6) if lower_bound_s > 0 else None,
+                        "gap_ratio": round(gap_ratio, 6),
                         "N": N,
                         "status": status,
                         "tier": item.get("tier", "benchmark"),

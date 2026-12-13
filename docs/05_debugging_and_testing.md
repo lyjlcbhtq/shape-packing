@@ -170,3 +170,17 @@ Criterion generates visual SVG charts and regression graphs at:
 - **`packer_rs/target/criterion/report/index.html`**
 
 Open this file in any web browser to view probability density functions (PDF), iteration vs time scatter plots, and violin distribution charts.
+
+---
+
+## Standalone Dual-Engine Exact Verification (`scripts/verify_exact.py`)
+
+For independent auditing with zero external dependencies (Python 3.10+ stdlib only):
+
+```bash
+# Verify a single solution.json with 60-digit Decimal (1e-12) + exact Fraction SAT
+python scripts/verify_exact.py path/to/solution.json
+
+# Audit all current NEW_BEST records in shape_packing.db
+python scripts/verify_exact.py --audit-db shape_packing.db --only-records
+```

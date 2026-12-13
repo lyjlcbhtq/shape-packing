@@ -166,8 +166,7 @@ def assign_work(
                 SELECT p.*
                 FROM problems p
                 LEFT JOIN active_leases l ON p.id = l.problem_id
-                WHERE COALESCE(LOWER(p.status), '') != 'proved_optimal'
-                  AND COALESCE(LOWER(p.status), '') != 'unsupported'
+                WHERE COALESCE(LOWER(p.status), '') NOT IN ('proved_optimal', 'trivial', 'unsupported')
                   AND (p.status = 'unattempted' OR p.total_attempts = 0)
                   AND l.work_id IS NULL
                   {explore_clause}
@@ -186,8 +185,7 @@ def assign_work(
                 SELECT p.*
                 FROM problems p
                 LEFT JOIN active_leases l ON p.id = l.problem_id
-                WHERE COALESCE(LOWER(p.status), '') != 'proved_optimal'
-                  AND COALESCE(LOWER(p.status), '') != 'unsupported'
+                WHERE COALESCE(LOWER(p.status), '') NOT IN ('proved_optimal', 'trivial', 'unsupported')
                   AND l.work_id IS NULL
                   {tier_clause}
                 ORDER BY
@@ -223,8 +221,7 @@ def assign_work(
                     f"""
                     SELECT p.*
                     FROM problems p
-                    WHERE COALESCE(LOWER(p.status), '') != 'proved_optimal'
-                      AND COALESCE(LOWER(p.status), '') != 'unsupported'
+                    WHERE COALESCE(LOWER(p.status), '') NOT IN ('proved_optimal', 'trivial', 'unsupported')
                       {tier_clause}
                     ORDER BY
                         CASE WHEN COALESCE(LOWER(p.tier), 'benchmark') = 'benchmark' THEN 0 ELSE 1 END ASC,

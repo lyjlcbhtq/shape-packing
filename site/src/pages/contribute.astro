@@ -268,12 +268,16 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, "");
             </div>
 
             <div class="bg-canvas rounded-md p-3 border border-hairline font-mono text-xs text-slate-300 space-y-1">
-              <div class="text-slate-400 text-[11px]"># CLI operations & daemon config:</div>
-              <div><span class="text-blueprint-light">./shape-packing-worker</span></div>
+              <div class="text-slate-400 text-[11px]"># CLI operations, dry-run &amp; daemon config:</div>
+              <div><span class="text-blueprint-light">./shape-packing-worker</span> --once <span class="text-slate-400"># test 1 work unit and exit</span></div>
+              <div><span class="text-blueprint-light">./shape-packing-worker</span> --max-minutes 10 --pause-on-battery</div>
               <div><span class="text-blueprint-light">./shape-packing-worker</span> edit <span class="text-slate-400"># open config in text editor</span></div>
-              <div><span class="text-blueprint-light">./shape-packing-worker</span> reconfigure <span class="text-slate-400"># reset config & rerun wizard</span></div>
+              <div><span class="text-blueprint-light">./shape-packing-worker</span> reconfigure <span class="text-slate-400"># reset config &amp; rerun wizard</span></div>
               <div><span class="text-blueprint-light">./shape-packing-worker</span> autostart enable</div>
             </div>
+            <p class="text-[11px] font-mono text-slate-400 leading-relaxed">
+              100% GPLv3 open-source geometry solver: no cryptocurrency mining, no arbitrary remote code execution. Verify binaries with <a href="https://github.com/targed/shape-packing/releases/latest/download/checksums.sha256" target="_blank" rel="noopener noreferrer" class="text-blueprint-light hover:underline">checksums.sha256</a>.
+            </p>
           </div>
 
           <div class="pt-2 flex flex-wrap items-center gap-3">

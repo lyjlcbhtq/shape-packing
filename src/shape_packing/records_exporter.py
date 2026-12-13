@@ -200,10 +200,16 @@ def generate_coordinates_text(cand: RecordCandidate, sol: Any) -> str:
     return "\n".join(lines)
 
 
-def generate_verification_text(cand: RecordCandidate, sol: Any, v_res: Any) -> str:
-    """Generate formal verification certificate detailing SAT overlap and containment results."""
+def generate_verification_text(
+    cand: RecordCandidate,
+    sol: Any,
+    v_res: Any,
+    exact_res: Optional[Any] = None,
+) -> str:
+    """Generate formal verification certificate detailing SAT overlap, containment, and dual exact verifier status."""
     now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     status_str = "VALID" if v_res.valid else "INVALID"
+    tier_str = exact_res.tier.upper() if exact_res is not None else "RUNTIME-SAT"
 
     lines = [
         "=" * 80,
@@ -212,6 +218,7 @@ def generate_verification_text(cand: RecordCandidate, sol: Any, v_res: Any) -> s
         f"Problem: {cand.problem}",
         f"Verified At: {now_utc}",
         f"Validation Status: {status_str}",
+        f"Dual Exact Verifier Tier: {tier_str}",
         f"Result Metric: {v_res.metric:.12f}",
         "",
         "1. Geometry Checks:",
@@ -392,18 +399,42 @@ def _resolve_export_directories(
     return results_dir, output_dir
 
 
+def _run_dual_exact_check(sol: Any) -> Optional[Any]:
+    """Run standalone verify_exact.py dual verification if available."""
+    try:
+        from scripts.verify_exact import verify_exact_payload
+    except ImportError:
+        import sys
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        from scripts.verify_exact import verify_exact_payload
+
+    return verify_exact_payload(
+        {
+            "N": sol.N,
+            "inner_token": sol.inner_token,
+            "container_token": sol.container_token,
+            "S": sol.S,
+            "final_metric": sol.final_metric,
+            "values": sol.values,
+        }
+    )
+
+
 def _export_candidate(
     cand: RecordCandidate,
     output_dir: str,
     dpi: int,
     quiet: bool,
+    strict_exact: bool = True,
 ) -> Tuple[bool, Optional[List[str]], Optional[str]]:
     """Verify geometry, generate documentation, render images, and package a single record candidate."""
     family_dir = os.path.join(output_dir, cand.family_code)
     cand_out_dir = os.path.join(family_dir, cand.problem)
     os.makedirs(cand_out_dir, exist_ok=True)
 
-    # 1. Verify geometry
+    # 1. Verify geometry (runtime SAT + standalone dual exact verifier)
     v_res = verify_solution(cand.solution_path, cand.problem)
     if not v_res.valid:
         if not quiet:
@@ -415,6 +446,12 @@ def _export_candidate(
     except Exception as e:
         return False, [f"load_solution failed: {e}"], None
 
+    exact_res = _run_dual_exact_check(sol)
+    if strict_exact and exact_res is not None and not exact_res.valid_mp60:
+        if not quiet:
+            print(f"  [FAIL-EXACT] {cand.problem}: failed 60-digit exact verification ({exact_res.mp60_errors})")
+        return False, exact_res.mp60_errors, None
+
     # 2. Copy raw solution.json
     shutil.copy2(cand.solution_path, os.path.join(cand_out_dir, "solution.json"))
 
@@ -423,10 +460,23 @@ def _export_candidate(
     with open(os.path.join(cand_out_dir, "coordinates.txt"), "w", encoding="utf-8") as f:
         f.write(coord_txt)
 
-    # 4. Write verification.txt
-    v_txt = generate_verification_text(cand, sol, v_res)
+    # 4. Write verification.txt & breakthrough.md
+    v_txt = generate_verification_text(cand, sol, v_res, exact_res=exact_res)
     with open(os.path.join(cand_out_dir, "verification.txt"), "w", encoding="utf-8") as f:
         f.write(v_txt)
+
+    pct_imp = (abs(cand.improvement) / cand.friedman_best) * 100.0 if cand.friedman_best else 0.0
+    tier_label = exact_res.tier if exact_res is not None else "runtime-sat"
+    breakthrough_md = (
+        f"# Breakthrough: {cand.problem}\n\n"
+        f"- **Family:** [{cand.family_code}]({cand.family_url})\n"
+        f"- **Previous Best:** `{cand.friedman_best:.5f}+`\n"
+        f"- **New Verified Best:** `{cand.metric:.5f}+` (`{cand.metric:.12f}`)\n"
+        f"- **Reduction:** `{abs(cand.improvement):.6f}` ({pct_imp:.3f}%)\n"
+        f"- **Verification Tier:** `{tier_label}` (`scripts/verify_exact.py`)\n"
+    )
+    with open(os.path.join(cand_out_dir, "breakthrough.md"), "w", encoding="utf-8") as f:
+        f.write(breakthrough_md)
 
     # 5. Render site-ready direct replacement picture: records/<family>/<problem>/<target_filename>
     target_fn = get_family_target_filename(cand.family_code, cand.N)
@@ -451,6 +501,7 @@ def export_records(
     clean: bool = False,
     dpi: int = 300,
     quiet: bool = False,
+    strict_exact: bool = True,
 ) -> Dict[str, Any]:
     """
     Audit results_dir, filter all genuine world records beating Friedman benchmarks,
@@ -466,7 +517,7 @@ def export_records(
     failed: List[Tuple[RecordCandidate, List[str]]] = []
 
     for cand in candidates:
-        success, errors, site_image_path = _export_candidate(cand, output_dir, dpi, quiet)
+        success, errors, site_image_path = _export_candidate(cand, output_dir, dpi, quiet, strict_exact=strict_exact)
         if not success:
             failed.append((cand, errors or []))
             continue
