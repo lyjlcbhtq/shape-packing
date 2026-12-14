@@ -103,6 +103,12 @@ describe('Community Submission Multi-Format Parser', () => {
     // Two touching congruent squares side-by-side require container scale S = 2.0 (metric s = 2.0)
     const estSq = estimateMinimalEnclosingScale([-0.5, 0.5, 0, 0.5, -0.5, 0], '4', '4');
     assert.ok(Math.abs(estSq.metricS - 2.0) < 1e-5, `Expected s ~= 2.0, got ${estSq.metricS}`);
+
+    // L-container 2*S outer side applies strictly to 4 (square) and CIRCLE, never TAN or DOMINO
+    assert.equal(computeMetricFromContainerS(3.0, 'TAN', 'L'), 3.0);
+    assert.equal(computeMetricFromContainerS(5.0, 'DOMINO', 'L'), 5.0);
+    assert.ok(Math.abs(computeMetricFromContainerS(Math.SQRT2, '4', 'L') - 2.0) < 1e-9);
+    assert.equal(computeMetricFromContainerS(1.5, 'CIRCLE', 'L'), 3.0);
   });
 
   it('infers canonical problem hints from filenames', () => {

@@ -98,7 +98,7 @@ export function computeMetricFromContainerS(
   const iScale = typeof iToken === 'number' && iToken >= 3 ? 2.0 * Math.sin(Math.PI / iToken) : 1.0;
   let cMetric: number;
   if (cToken === 'L') {
-    cMetric = S * 2.0;
+    cMetric = (iToken === 4 || iToken === 'CIRCLE') ? S * 2.0 : S;
   } else if (typeof cToken === 'number' && cToken >= 3) {
     cMetric = S * 2.0 * Math.sin(Math.PI / cToken);
   } else {

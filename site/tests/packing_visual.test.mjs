@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BLUEPRINT_PALETTE,
   generatePackingSvgElements,
+  inverseFriedmanMetric,
 } from '../src/lib/visualization/render_packing.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -140,5 +141,22 @@ describe('Architectural Visualization Plate (Task 2)', () => {
     assert.ok(content.includes('Export JSON'), 'Button text Export JSON');
     assert.ok(content.includes('data-json='), 'Serializes JSON payload attribute');
     assert.ok(content.includes("packing_export"), 'Imports external packing_export module for strict CSP');
+  });
+
+  it('restricts 2*S L-container inverse metric strictly to 4 and CIRCLE', () => {
+    assert.equal(inverseFriedmanMetric(3.0, 'TAN', 'L'), 3.0);
+    assert.equal(inverseFriedmanMetric(5.0, 'DOMINO', 'L'), 5.0);
+    assert.ok(Math.abs(inverseFriedmanMetric(2.0, '4', 'L') - Math.SQRT2) < 1e-9);
+    assert.equal(inverseFriedmanMetric(3.0, 'CIRCLE', 'L'), 1.5);
+
+    const tanInL = generatePackingSvgElements({
+      N: 1,
+      S: 3.0,
+      final_metric: 3.0,
+      values: [0, 0, 0],
+      inner_token: 'TAN',
+      container_token: 'L',
+    });
+    assert.ok(tanInL && Math.abs(tanInL.S - 3.0) < 1e-9, `Expected S=3.0 for TAN_in_L, got ${tanInL?.S}`);
   });
 });

@@ -221,7 +221,7 @@ export function inverseFriedmanMetric(fMetric: number, innerToken: any, containe
   ) {
     return cMetric;
   } else if (cToken === 'L') {
-    return cMetric / 2.0;
+    return (iToken === 4 || iToken === 'CIRCLE') ? cMetric / 2.0 : cMetric;
   } else {
     let nsc = 3;
     if (typeof cToken === 'number') {
